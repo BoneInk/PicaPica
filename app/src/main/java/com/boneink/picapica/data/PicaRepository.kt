@@ -53,9 +53,9 @@ class PicaRepository(
         api.updateSlogan(slogan)
         if (token.value == session) profile.value = profile.value?.copy(slogan = slogan.trim())
     }
-    suspend fun updateAvatar(jpeg: ByteArray) {
+    suspend fun updateAvatar(avatar: AvatarUpload) {
         check(token.value != null) { "请先登录" }
-        api.updateAvatar(jpeg)
+        api.updateAvatar(avatar)
         refreshProfile()
     }
     fun logout() = synchronized(sessionLock) { profile.value = null; sessions.clear(); token.value = null; signedIn.value = false; name.value = "PicaPica 读者" }

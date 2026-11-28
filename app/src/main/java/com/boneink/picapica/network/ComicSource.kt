@@ -37,7 +37,7 @@ interface ComicSource {
     suspend fun requestRegistrationCode(email: String): Unit = throw UnsupportedOperationException()
     suspend fun registerXiangxiang(form: XiangxiangRegistration): Unit = throw UnsupportedOperationException()
     suspend fun updateSlogan(slogan: String)
-    suspend fun updateAvatar(jpeg: ByteArray)
+    suspend fun updateAvatar(avatar: AvatarUpload)
     suspend fun myComments(page: Int = 1): RecentCommentResults
     suspend fun comics(page: Int = 1): ComicResults
     suspend fun categories(): List<ComicCategory>

@@ -4,8 +4,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -82,7 +80,8 @@ class XiangxiangClient(
                 if (body.buffer.size > MAX_BODY) throw PicaException(PicaException.Kind.DATA, "香香腐宅返回的数据过大")
                 body.readByteArray().also { cookies.selectBase(target) }
             }
-        } catch (e: IOException) { throw PicaException(PicaException.Kind.NETWORK, "无法连接香香腐宅，请检查网络后重试") }
+        } catch (e: AvatarReadException) { throw PicaException(PicaException.Kind.DATA, e.message.orEmpty()) }
+        catch (e: IOException) { throw PicaException(PicaException.Kind.NETWORK, "无法连接香香腐宅，请检查网络后重试") }
     }
     private suspend fun json(path: String, query: Map<String, String> = emptyMap(), form: Map<String, String>? = null): JSONObject {
         val content = bytes(path, query, form).toString(Charsets.UTF_8)
@@ -238,12 +237,11 @@ class XiangxiangClient(
             plain(result.optString("info")).ifBlank { "注册未成功，请检查填写的信息" }.take(160))
     }
     override suspend fun updateSlogan(slogan: String) = unsupported()
-    override suspend fun updateAvatar(jpeg: ByteArray) {
-        require(jpeg.size in 4..500_000 && jpeg[0] == 0xff.toByte() && jpeg[1] == 0xd8.toByte()) { "请选择有效的头像图片" }
+    override suspend fun updateAvatar(avatar: AvatarUpload) {
         val before = profile().avatarUrl
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("is_avatar", "")
-            .addFormDataPart("imgInp", "avatar.jpg", jpeg.toRequestBody("image/jpeg".toMediaType())).build()
+            .addFormDataPart("imgInp", avatar.fileName, avatar).build()
         fetch(url("home/user/cgavatar.html"), upload = body)
         val after = profile().avatarUrl
         if (after.isBlank() || after == before) throw PicaException(PicaException.Kind.DATA, "头像更新尚未确认，请刷新个人资料后查看")

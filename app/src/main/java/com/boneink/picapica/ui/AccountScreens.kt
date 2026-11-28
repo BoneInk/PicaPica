@@ -248,8 +248,8 @@ private fun BirthdayPicker(current: String, onDismiss: () -> Unit, onSelect: (St
 internal fun EditProfileScreen(state: UiState, model: PicaViewModel) {
     val user = state.selfProfile ?: return
     var slogan by rememberSaveable(user.id) { mutableStateOf(user.slogan) }
-    var avatar by remember(user.id) { mutableStateOf<ByteArray?>(null) }
-    var decoding by remember { mutableStateOf(false) }
+    var avatar by remember(user.id) { mutableStateOf<SelectedAvatar?>(null) }
+    var readingImage by remember { mutableStateOf(false) }
     var imageError by remember { mutableStateOf<String?>(null) }
     var discard by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -259,11 +259,11 @@ internal fun EditProfileScreen(state: UiState, model: PicaViewModel) {
     val keyboard = LocalSoftwareKeyboardController.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
-            decoding = true; imageError = null
+            readingImage = true; imageError = null
             try { avatar = withContext(Dispatchers.IO) { prepareAvatar(context, uri) } }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { imageError = "图片无法读取，请选择其他图片" }
-            finally { decoding = false }
+            finally { readingImage = false }
         }
     }
     BackHandler(dirty && !state.loading) { discard = true }
@@ -272,13 +272,13 @@ internal fun EditProfileScreen(state: UiState, model: PicaViewModel) {
             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box {
                     if (avatar == null) UserAvatar(user, Modifier.size(88.dp))
-                    else AsyncImage(avatar, "待保存的头像", contentScale = ContentScale.Crop, modifier = Modifier.size(88.dp).clip(CircleShape).testTag("profile-avatar-preview"))
+                    else AsyncImage(avatar?.uri, "待保存的头像", contentScale = ContentScale.Crop, modifier = Modifier.size(88.dp).clip(CircleShape).testTag("profile-avatar-preview"))
                     Surface(Modifier.align(Alignment.BottomEnd), shape = CircleShape, color = MaterialTheme.colorScheme.primary, shadowElevation = PicaDepth.panel) {
                         Icon(Icons.Outlined.PhotoCamera, null, Modifier.padding(6.dp).size(16.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
-                TextButton(onClick = { picker.launch("image/*") }, enabled = !state.loading && !decoding, modifier = Modifier.testTag("profile-pick-avatar")) { Text(if (decoding) "正在处理图片" else "更换头像") }
-                Text("图片将居中裁剪为方形", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { picker.launch("image/*") }, enabled = !state.loading && !readingImage, modifier = Modifier.testTag("profile-pick-avatar")) { Text(if (readingImage) "正在读取图片" else "更换头像") }
+                Text("头像将按原图上传", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 imageError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         }
@@ -296,7 +296,7 @@ internal fun EditProfileScreen(state: UiState, model: PicaViewModel) {
                     shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag("profile-slogan"))
             }
         }
-        Button(onClick = { focus.clearFocus(); keyboard?.hide(); model.saveProfile(slogan, avatar) }, enabled = dirty && !state.loading && !decoding,
+        Button(onClick = { focus.clearFocus(); keyboard?.hide(); model.saveProfile(slogan, avatar?.upload) }, enabled = dirty && !state.loading && !readingImage,
             modifier = Modifier.fillMaxWidth().height(50.dp).testTag("profile-save"), shape = MaterialTheme.shapes.medium) {
             if (state.loading) CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp) else Text("保存修改")
         }

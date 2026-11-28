@@ -10,6 +10,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
@@ -46,7 +47,12 @@ class PicaClient(
             query.forEach { (k, v) -> addQueryParameter(k, v) }
         }.build()
 
-    private suspend fun request(path: String, body: JSONObject? = null, query: Map<String, String> = emptyMap(), authToken: String? = token(), singleAttempt: Boolean = false, method: String = if (body == null) "GET" else "POST"): JSONObject {
+    private suspend fun request(
+        path: String, body: JSONObject? = null, query: Map<String, String> = emptyMap(),
+        authToken: String? = token(), singleAttempt: Boolean = false,
+        payload: RequestBody? = body?.toString()?.toRequestBody("application/json; charset=UTF-8".toMediaType()),
+        method: String = if (payload == null) "GET" else "POST",
+    ): JSONObject {
         backoff.checkAllowed()
         val target = url(path, query)
         val trace = TransportTrace()
@@ -65,8 +71,10 @@ class PicaClient(
             .header("app-uuid", "defaultUuid").header("image-quality", imageQuality())
             .header("User-Agent", "okhttp/3.8.1")
         if (!authToken.isNullOrBlank()) builder.header("authorization", authToken)
-        if (body != null) builder.method(method, body.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
-        val response = try { (if (singleAttempt) singleAttemptHttp else tracedHttp).newCall(builder.build()).await() } catch (e: IOException) {
+        if (payload != null) builder.method(method, payload)
+        val response = try { (if (singleAttempt) singleAttemptHttp else tracedHttp).newCall(builder.build()).await() }
+        catch (e: AvatarReadException) { throw PicaException(PicaException.Kind.DATA, e.message.orEmpty()) }
+        catch (e: IOException) {
             throw diagnosticFailure(PicaException(PicaException.Kind.NETWORK, "连接失败，请检查网络后重试"), ApiDiagnostic(path, trace.address, null, null, null))
         }
         response.use {
@@ -114,10 +122,8 @@ class PicaClient(
         require(slogan.length <= 100) { "个性签名最多 100 字" }
         request("users/profile", JSONObject().put("slogan", slogan.trim()), singleAttempt = true, method = "PUT")
     }
-    override suspend fun updateAvatar(jpeg: ByteArray) {
-        require(jpeg.size in 4..500_000 && jpeg[0] == 0xff.toByte() && jpeg[1] == 0xd8.toByte()) { "请选择有效的头像图片" }
-        val encoded = java.util.Base64.getEncoder().encodeToString(jpeg)
-        request("users/avatar", JSONObject().put("avatar", "data:image/jpeg;base64,$encoded"), singleAttempt = true, method = "PUT")
+    override suspend fun updateAvatar(avatar: AvatarUpload) {
+        request("users/avatar", payload = avatar.asPicaJson(), singleAttempt = true, method = "PUT")
     }
     override suspend fun myComments(page: Int): RecentCommentResults {
         val value = request("users/my-comments", query = mapOf("page" to page.toString())).getJSONObject("comments")

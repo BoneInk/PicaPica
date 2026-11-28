@@ -335,7 +335,7 @@ class PicaViewModel(val container: AppContainer, private val onAccountSwitch: ()
         if (!repo.signedIn.value || state.value.selfProfile == null || !capabilities.editProfile) return
         navigate(Screen.EDIT_PROFILE)
     }
-    fun saveProfile(slogan: String, avatar: ByteArray?) {
+    fun saveProfile(slogan: String, avatar: AvatarUpload?) {
         if (state.value.loading || !repo.signedIn.value) return
         val previous = state.value.selfProfile ?: return
         work {

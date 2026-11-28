@@ -3,6 +3,8 @@ package com.boneink.picapica
 import com.boneink.picapica.network.*
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartReader
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
@@ -262,11 +264,21 @@ class XiangxiangProtocolTest {
             server.enqueue(response(profile("/old.jpg")))
             server.enqueue(MockResponse().setResponseCode(303).setHeader("Location", "/home/user/index.html"))
             server.enqueue(response(profile("/new.jpg"))); server.enqueue(response(profile("/new.jpg")))
-            XiangxiangClient(config(server), { null }).updateAvatar(byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xd9.toByte()))
+            val original = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=")
+            XiangxiangClient(config(server), { null }).updateAvatar(AvatarUpload("avatar.png", "image/png".toMediaType(), -1, original::inputStream))
             assertEquals("GET", server.takeRequest().method)
             val upload = server.takeRequest(); assertEquals("POST", upload.method); assertEquals("/home/user/cgavatar.html", upload.path)
             assertTrue(upload.getHeader("Content-Type")!!.startsWith("multipart/form-data"))
-            val body = upload.body.readUtf8(); assertTrue(body.contains("name=\"imgInp\"; filename=\"avatar.jpg\"")); assertTrue(body.contains("name=\"is_avatar\""))
+            val boundary = upload.getHeader("Content-Type")!!.toMediaType().parameter("boundary")!!
+            MultipartReader(upload.body, boundary).use { reader ->
+                val flag = reader.nextPart()!!
+                assertEquals("form-data; name=\"is_avatar\"", flag.headers["Content-Disposition"])
+                val image = reader.nextPart()!!
+                assertEquals("form-data; name=\"imgInp\"; filename=\"avatar.png\"", image.headers["Content-Disposition"])
+                assertEquals("image/png", image.headers["Content-Type"])
+                assertArrayEquals(original, image.body.readByteArray())
+                assertNull(reader.nextPart())
+            }
             assertEquals("GET", server.takeRequest().method); assertEquals("GET", server.takeRequest().method)
         }
     }
