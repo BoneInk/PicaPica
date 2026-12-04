@@ -8,7 +8,15 @@ import com.boneink.picapica.data.ReaderOrientation
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
@@ -19,6 +27,8 @@ import com.boneink.picapica.data.ReadingMode
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -34,7 +44,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -45,6 +57,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
 import androidx.core.view.WindowCompat
@@ -56,6 +70,7 @@ import com.boneink.picapica.network.PageImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private data class ReaderSlot(val section: ReaderChapter, val pageIndex: Int, val chapterStart: Int) {
     val page get() = section.pages[pageIndex]
@@ -237,15 +252,12 @@ fun ReaderScreen(state: UiState, model: PicaViewModel) {
                 if (doublePage) {
                     FullHeightSpread(slots, visible, model, active, onZoom, onTap = { chrome = !chrome })
                 } else {
-                    ReaderImage(slots[spread].page, spread, model, horizontal = true, active = active,
+                    ReaderImage(slots[spread].page, spread, model, active = active,
                         onZoom = onZoom, onTap = { chrome = !chrome })
                 }
-            } else LazyColumn(state = list, modifier = viewport.testTag("reader-pages"),
+            } else VerticalPages(slots, model, list, viewport, wide,
                 contentPadding = PaddingValues(bottom = if (chrome) 0.dp else 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                itemsIndexed(slots, key = { _, slot -> "${slot.order}:${slot.pageIndex}" }) { i, slot ->
-                    ReaderImage(slot.page, slot.pageIndex, model, modifier = pageWidth, tagIndex = i, onTap = { chrome = !chrome })
-                }
+                onTap = { chrome = !chrome }) {
                 if (!autoNext || next == null || state.nextChapterLoading || state.nextChapterError != null) item(key = "chapter-end") {
                     Column(Modifier.fillMaxWidth().padding(15.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         when {
@@ -330,6 +342,83 @@ fun ReaderScreen(state: UiState, model: PicaViewModel) {
     }
 }
 
+private data class VerticalPageLayout(val width: Dp, val visibleWidth: Dp, val pan: Int, val zoomed: Boolean)
+
+@Composable
+private fun VerticalPages(
+    slots: List<ReaderSlot>,
+    model: PicaViewModel,
+    list: LazyListState,
+    modifier: Modifier,
+    wide: Boolean,
+    contentPadding: PaddingValues,
+    onTap: () -> Unit,
+    footer: LazyListScope.() -> Unit,
+) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    val pageCount by rememberUpdatedState(slots.size)
+    val toggleChrome by rememberUpdatedState(onTap)
+    BoxWithConstraints(modifier) {
+        val baseWidth = if (wide) minOf(maxWidth, 720.dp) else maxWidth
+        val viewportWidth = constraints.maxWidth.toFloat()
+        val center = Offset(viewportWidth / 2f, constraints.maxHeight / 2f)
+        val baseWidthPx = with(LocalDensity.current) { baseWidth.toPx() }
+        fun panLimit(scale: Float) = ((baseWidthPx * scale - viewportWidth) / 2f).coerceAtLeast(0f)
+        val panLimit = panLimit(zoom)
+        fun changeZoom(targetZoom: Float, focus: Offset, pan: Offset = Offset.Zero) {
+            val scale = targetZoom / zoom
+            val previousLimit = panLimit(zoom)
+            val x = panX.coerceIn(-previousLimit, previousLimit) * scale + (focus.x - center.x) * (1f - scale) + pan.x
+            val limit = panLimit(targetZoom)
+            panX = x.coerceIn(-limit, limit)
+            if ((targetZoom != zoom || pan.y != 0f) && list.firstVisibleItemIndex < pageCount) {
+                // All comic pages grow by the same factor, so keep the point under the gesture in view.
+                val scroll = list.firstVisibleItemScrollOffset * scale + focus.y * (scale - 1f) - pan.y
+                list.requestScrollToItem(list.firstVisibleItemIndex, scroll.roundToInt())
+            }
+            zoom = targetZoom
+        }
+        val horizontalDrag = rememberDraggableState { delta ->
+            changeZoom(zoom, center, Offset(delta, 0f))
+        }
+        val scaledWidth = baseWidth * zoom
+        val pageLayout = VerticalPageLayout(scaledWidth, minOf(maxWidth, scaledWidth),
+            panX.coerceIn(-panLimit, panLimit).roundToInt(), zoom > 1.01f)
+        LazyColumn(state = list, contentPadding = contentPadding, horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize().testTag("reader-pages")
+                .draggable(horizontalDrag, Orientation.Horizontal, enabled = panLimit > 0f)
+                .pointerInput(list, constraints, baseWidth) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var pinching = false
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            pinching = pinching || event.changes.count { it.pressed } > 1
+                            if (pinching) {
+                                if (event.changes.count { it.pressed && it.previousPressed } > 1) {
+                                    val target = (zoom * event.calculateZoom()).coerceIn(1f, 4f)
+                                    changeZoom(target, event.calculateCentroid(useCurrent = false), event.calculatePan())
+                                }
+                                // Claim two-finger motion before the list's vertical drag handles it.
+                                event.changes.filter { it.positionChanged() }.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+                .pointerInput(list, constraints, baseWidth) {
+                    detectTapGestures(onTap = { toggleChrome() }, onDoubleTap = { focus ->
+                        changeZoom(if (zoom > 1f) 1f else 2f, focus)
+                    })
+                }) {
+            itemsIndexed(slots, key = { _, slot -> "${slot.order}:${slot.pageIndex}" }) { i, slot ->
+                ReaderImage(slot.page, slot.pageIndex, model, tagIndex = i, vertical = pageLayout)
+            }
+            footer()
+        }
+    }
+}
+
 private data class SpreadTransform(val zoom: Float, val pan: Offset, val paneWidth: Float, val height: Float) {
     fun horizontalPanLimit(aspect: Float): Float = ((height * aspect * zoom - paneWidth) / 2f).coerceAtLeast(0f)
     val verticalPanLimit get() = height * (zoom - 1f) / 2f
@@ -375,8 +464,8 @@ private fun FullHeightSpread(
             )
         }) {
         for (index in pages) {
-            ReaderImage(slots[index].page, index, model, Modifier.weight(1f), horizontal = true, spread = spread,
-                onAspectRatio = { aspects[index] = it }, onTap = onTap)
+            ReaderImage(slots[index].page, index, model, Modifier.weight(1f), spread = spread,
+                onAspectRatio = { aspects[index] = it })
         }
     }
 }
@@ -387,13 +476,13 @@ private fun ReaderImage(
     index: Int,
     model: PicaViewModel,
     modifier: Modifier = Modifier,
-    horizontal: Boolean = false,
     active: Boolean = true,
     tagIndex: Int = index,
+    vertical: VerticalPageLayout? = null,
     spread: SpreadTransform? = null,
     onAspectRatio: (Float) -> Unit = {},
     onZoom: (Boolean) -> Unit = {},
-    onTap: () -> Unit,
+    onTap: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var aspect by remember(page.id) { mutableFloatStateOf(page.aspectRatio()) }
@@ -402,7 +491,7 @@ private fun ReaderImage(
     var retry by remember { mutableIntStateOf(0) }
     var zoom by remember(page.id) { mutableFloatStateOf(1f) }
     var offset by remember(page.id) { mutableStateOf(Offset.Zero) }
-    val gestures = if (spread == null) {
+    val gestures = if (spread == null && vertical == null) {
         LaunchedEffect(zoom) { onZoom(zoom > 1.01f) }
         LaunchedEffect(active) { if (!active) { zoom = 1f; offset = Offset.Zero } }
         val transform = rememberTransformableState { scale, pan, _ ->
@@ -418,14 +507,24 @@ private fun ReaderImage(
         spread.pan.copy(x = spread.pan.x.coerceIn(-maxX, maxX))
     }
     val contentScale = when {
+        vertical != null -> ContentScale.FillWidth
         spread != null -> ContentScale.FillHeight
-        horizontal -> ContentScale.Fit
-        else -> ContentScale.FillWidth
+        else -> ContentScale.Fit
     }
-    Box((if (horizontal) modifier.fillMaxSize() else modifier.fillMaxWidth().aspectRatio(aspect.coerceIn(.05f, 5f))).clipToBounds().testTag("reader-page-$tagIndex")
+    val pageSize = if (vertical == null) modifier.fillMaxSize() else {
+        // Give the list the scaled height so it can scroll through the entire enlarged page.
+        modifier.width(vertical.visibleWidth).height(vertical.width / aspect.coerceIn(.05f, 5f))
+    }
+    val imageSize = if (vertical == null) {
+        Modifier.fillMaxSize().graphicsLayer(scaleX = imageZoom, scaleY = imageZoom,
+            translationX = imageOffset.x, translationY = imageOffset.y)
+    } else {
+        Modifier.absoluteOffset { IntOffset(vertical.pan, 0) }.requiredWidth(vertical.width).fillMaxHeight()
+    }
+    Box(pageSize.clipToBounds().testTag("reader-page-$tagIndex")
         .semantics {
             contentDescription = "第 ${index + 1} 页${if (loaded) "已加载" else if (error) "加载失败" else "加载中"}"
-            if (imageZoom > 1.01f) stateDescription = "已放大"
+            if (vertical?.zoomed == true || imageZoom > 1.01f) stateDescription = "已放大"
         }
         .then(gestures)) {
         val source: Any = page.localPath?.let { model.repo.files.resolve(it) } ?: page.url
@@ -439,8 +538,7 @@ private fun ReaderImage(
                 }
                 loaded = true; error = false
             }, onError = { error = true; loaded = false },
-            modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = imageZoom, scaleY = imageZoom,
-                translationX = imageOffset.x, translationY = imageOffset.y))
+            modifier = imageSize)
         if (!loaded && !error) CircularProgressIndicator(Modifier.size(25.dp).align(Alignment.Center), strokeWidth = 2.dp, color = PicaAccent)
         if (error) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("第 ${index + 1} 页加载失败", color = Color(0xFFB0B4BA))

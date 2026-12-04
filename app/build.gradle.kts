@@ -11,8 +11,8 @@ android {
         applicationId = "com.boneink.picapica"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.13.2"
+        versionCode = 19
+        versionName = "0.13.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
